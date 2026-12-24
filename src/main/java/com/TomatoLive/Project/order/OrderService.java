@@ -1,0 +1,200 @@
+package com.TomatoLive.Project.order;
+
+import com.TomatoLive.Project.common.error.ApiException;
+import com.TomatoLive.Project.order.CreateOrderRequest.Location;
+import com.TomatoLive.Project.order.CreateOrderRequest.OrderItem;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.core.Authentication;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
+
+@Service
+public class OrderService {
+
+	private static final TypeReference<List<OrderItem>> ITEMS_TYPE = new TypeReference<>() {
+	};
+
+	private final JdbcClient jdbc;
+	private final ObjectMapper objectMapper;
+
+	public OrderService(JdbcClient jdbc, ObjectMapper objectMapper) {
+		this.jdbc = jdbc;
+		this.objectMapper = objectMapper;
+	}
+
+	@Transactional
+	public OrderResponse createOrder(Authentication authentication, String idempotencyKey, CreateOrderRequest request) {
+		if (idempotencyKey == null || idempotencyKey.isBlank()) {
+			throw new ApiException(HttpStatus.BAD_REQUEST, "BAD_REQUEST", "Idempotency-Key header is required");
+		}
+		long customerId = parseUserId(authentication);
+
+		RestaurantLocation restaurant = jdbc.sql(
+						"SELECT lat, lng FROM users WHERE id = :id AND role = 'RESTAURANT'")
+				.param("id", request.restaurantId())
+				.query(RestaurantLocation.class)
+				.optional()
+				.orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Restaurant not found"));
+		if (restaurant.lat() == null || restaurant.lng() == null) {
+			throw new ApiException(HttpStatus.BAD_REQUEST, "BAD_REQUEST", "Restaurant location is missing");
+		}
+
+		List<OrderItem> normalizedItems = request.items().stream()
+				.map(item -> new OrderItem(item.name(), item.qty(), item.price().setScale(2, RoundingMode.HALF_UP)))
+				.toList();
+		BigDecimal total = computeTotal(normalizedItems);
+		String itemsJson = toJson(normalizedItems);
+		String requestHash = hashRequest(new CreateOrderRequest(request.restaurantId(), normalizedItems, request.dropoff()));
+
+		List<OrderRow> inserted = jdbc.sql("""
+				INSERT INTO orders (
+				    status, total, customer_id, restaurant_id, idempotency_key,
+				    pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, request_hash, items
+				)
+				VALUES (
+				    'PLACED', :total, :customerId, :restaurantId, :idempotencyKey,
+				    :pickupLat, :pickupLng, :dropoffLat, :dropoffLng, :requestHash, CAST(:items AS jsonb)
+				)
+				ON CONFLICT (customer_id, idempotency_key) DO NOTHING
+				RETURNING id, status, total, customer_id, restaurant_id, rider_id,
+				          pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
+				""")
+				.param("total", total)
+				.param("customerId", customerId)
+				.param("restaurantId", request.restaurantId())
+				.param("idempotencyKey", idempotencyKey)
+				.param("pickupLat", restaurant.lat())
+				.param("pickupLng", restaurant.lng())
+				.param("dropoffLat", request.dropoff().lat())
+				.param("dropoffLng", request.dropoff().lng())
+				.param("requestHash", requestHash)
+				.param("items", itemsJson)
+				.query(OrderRow.class)
+				.list();
+
+		if (!inserted.isEmpty()) {
+			return toResponse(inserted.getFirst());
+		}
+
+		OrderRow existing = jdbc.sql("""
+				SELECT id, status, total, customer_id, restaurant_id, rider_id,
+				       pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
+				FROM orders
+				WHERE customer_id = :customerId AND idempotency_key = :idempotencyKey
+				""")
+				.param("customerId", customerId)
+				.param("idempotencyKey", idempotencyKey)
+				.query(OrderRow.class)
+				.single();
+
+		if (!existing.requestHash().equals(requestHash)) {
+			throw new ApiException(
+					HttpStatus.CONFLICT,
+					"IDEMPOTENCY_KEY_REUSED",
+					"Idempotency-Key was already used with a different request");
+		}
+		return toResponse(existing);
+	}
+
+	public OrderResponse getOrder(long orderId, Authentication authentication) {
+		OrderRow row = jdbc.sql("""
+				SELECT id, status, total, customer_id, restaurant_id, rider_id,
+				       pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
+				FROM orders
+				WHERE id = :id
+				""")
+				.param("id", orderId)
+				.query(OrderRow.class)
+				.optional()
+				.orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Order not found"));
+
+		if (!canAccess(row, authentication)) {
+			throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You do not have permission");
+		}
+		return toResponse(row);
+	}
+
+	private boolean canAccess(OrderRow row, Authentication authentication) {
+		boolean isAdmin = authentication.getAuthorities().stream()
+				.anyMatch(auth -> "ROLE_ADMIN".equals(auth.getAuthority()));
+		if (isAdmin) {
+			return true;
+		}
+		long userId = parseUserId(authentication);
+		return userId == row.customerId()
+				|| userId == row.restaurantId()
+				|| (row.riderId() != null && userId == row.riderId());
+	}
+
+	private static long parseUserId(Authentication authentication) {
+		try {
+			return Long.parseLong(authentication.getName());
+		} catch (NumberFormatException ex) {
+			throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Invalid token subject");
+		}
+	}
+
+	private static BigDecimal computeTotal(List<OrderItem> items) {
+		BigDecimal total = BigDecimal.ZERO;
+		for (OrderItem item : items) {
+			total = total.add(item.price().multiply(BigDecimal.valueOf(item.qty())));
+		}
+		return total.setScale(2, RoundingMode.HALF_UP);
+	}
+
+	private String hashRequest(CreateOrderRequest request) {
+		try {
+			byte[] bytes = objectMapper.writeValueAsBytes(request);
+			byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+			return HexFormat.of().formatHex(digest);
+		} catch (NoSuchAlgorithmException ex) {
+			throw new IllegalStateException("SHA-256 unavailable", ex);
+		}
+	}
+
+	private String toJson(List<OrderItem> items) {
+		return objectMapper.writeValueAsString(items);
+	}
+
+	private OrderResponse toResponse(OrderRow row) {
+		List<OrderItem> items = objectMapper.readValue(row.itemsJson(), ITEMS_TYPE);
+		return new OrderResponse(
+				row.id(),
+				row.status(),
+				row.total(),
+				row.customerId(),
+				row.restaurantId(),
+				row.riderId(),
+				new Location(row.pickupLat(), row.pickupLng()),
+				new Location(row.dropoffLat(), row.dropoffLng()),
+				items);
+	}
+
+	private record RestaurantLocation(Double lat, Double lng) {
+	}
+
+	private record OrderRow(
+			long id,
+			String status,
+			BigDecimal total,
+			long customerId,
+			long restaurantId,
+			Long riderId,
+			double pickupLat,
+			double pickupLng,
+			double dropoffLat,
+			double dropoffLng,
+			String itemsJson,
+			String requestHash) {
+	}
+}

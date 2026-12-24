@@ -18,6 +18,6 @@ springdoc:
   swagger-ui:
     path: /docs
 app:
-  jwt-secret: ${JWT_SECRET:local-dev-secret-change-me-32-chars-min}
+  jwt-secret: ${JWT_SECRET:ddd5dd3bddfc5849257304de50e41aa45e19147d92db8d9780f92feacbf305389f6950875b8ae25a2f40a7436f4c9c7c}
   webhook-secret: ${WEBHOOK_SECRET:whsec_aiopen_r2_test}
   eval-enabled: ${EVAL_ENABLED:true}
