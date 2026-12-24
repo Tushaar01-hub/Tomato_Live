@@ -2,11 +2,15 @@ server:
   port: ${PORT:8080}
 spring:
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5434/tomato}
+    url: ${DB_URL:jdbc:postgresql://localhost:5434/tomato?options=-c%20TimeZone=Asia/Kolkata}
     username: ${DB_USER:tomato}
     password: ${DB_PASSWORD:tomato}
     hikari:
       maximum-pool-size: 10
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
   data:
     redis:
       url: ${REDIS_URL:redis://localhost:6379}
