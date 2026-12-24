@@ -77,9 +77,9 @@ class SecurityConfigTest {
 	}
 
 	@Test
-	void customerCannotUpdateStatus() throws Exception {
+	void customerCanCallUpdateStatus() throws Exception {
 		mockMvc.perform(post("/api/orders/9/status").header("Authorization", "Bearer " + token(SECRET, "CUSTOMER")))
-				.andExpect(status().isForbidden());
+				.andExpect(status().isNotFound());
 	}
 
 	@Test

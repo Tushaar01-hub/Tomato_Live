@@ -66,7 +66,7 @@ public class OrderService {
 				    :pickupLat, :pickupLng, :dropoffLat, :dropoffLng, :requestHash, CAST(:items AS jsonb)
 				)
 				ON CONFLICT (customer_id, idempotency_key) DO NOTHING
-				RETURNING id, status, total, customer_id, restaurant_id, rider_id,
+				RETURNING id, status, payment_status, total, customer_id, restaurant_id, rider_id,
 				          pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
 				""")
 				.param("total", total)
@@ -87,7 +87,7 @@ public class OrderService {
 		}
 
 		OrderRow existing = jdbc.sql("""
-				SELECT id, status, total, customer_id, restaurant_id, rider_id,
+				SELECT id, status, payment_status, total, customer_id, restaurant_id, rider_id,
 				       pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
 				FROM orders
 				WHERE customer_id = :customerId AND idempotency_key = :idempotencyKey
@@ -108,7 +108,7 @@ public class OrderService {
 
 	public OrderResponse getOrder(long orderId, Authentication authentication) {
 		OrderRow row = jdbc.sql("""
-				SELECT id, status, total, customer_id, restaurant_id, rider_id,
+				SELECT id, status, payment_status, total, customer_id, restaurant_id, rider_id,
 				       pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
 				FROM orders
 				WHERE id = :id
@@ -122,6 +122,60 @@ public class OrderService {
 			throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You do not have permission");
 		}
 		return toResponse(row);
+	}
+
+	@Transactional
+	public OrderResponse updateStatus(long orderId, OrderStatus targetStatus, Authentication authentication) {
+		OrderRow row = jdbc.sql("""
+				SELECT id, status, payment_status, total, customer_id, restaurant_id, rider_id,
+				       pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
+				FROM orders
+				WHERE id = :id
+				""")
+				.param("id", orderId)
+				.query(OrderRow.class)
+				.optional()
+				.orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Order not found"));
+
+		OrderStatus currentStatus = OrderStatus.valueOf(row.status());
+		OrderStateMachine.validate(
+				currentStatus,
+				targetStatus,
+				row.paymentStatus(),
+				row.customerId(),
+				row.restaurantId(),
+				row.riderId(),
+				authentication);
+
+		List<OrderRow> updated = jdbc.sql("""
+				UPDATE orders
+				SET status = :to
+				WHERE id = :id AND status = :from
+				RETURNING id, status, payment_status, total, customer_id, restaurant_id, rider_id,
+				          pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, items::text AS items_json, request_hash
+				""")
+				.param("to", targetStatus.name())
+				.param("id", orderId)
+				.param("from", currentStatus.name())
+				.query(OrderRow.class)
+				.list();
+
+		if (updated.isEmpty()) {
+			throw new ApiException(
+					HttpStatus.CONFLICT,
+					"ILLEGAL_TRANSITION",
+					"Cannot transition from " + currentStatus + " to " + targetStatus);
+		}
+
+		if (targetStatus == OrderStatus.READY) {
+			// TODO(Phase 3): enqueue dispatch job when status becomes READY
+		} else if (targetStatus == OrderStatus.DELIVERED) {
+			// TODO(Phase 3): release rider capacity / expire pending offers here
+		} else if (targetStatus == OrderStatus.CANCELLED) {
+			// TODO(Phase 3): release rider capacity / expire pending offers here
+		}
+
+		return toResponse(updated.getFirst());
 	}
 
 	private boolean canAccess(OrderRow row, Authentication authentication) {
@@ -186,6 +240,7 @@ public class OrderService {
 	private record OrderRow(
 			long id,
 			String status,
+			String paymentStatus,
 			BigDecimal total,
 			long customerId,
 			long restaurantId,

@@ -35,4 +35,12 @@ public class OrderController {
 	public OrderResponse getOrder(@PathVariable long id, Authentication authentication) {
 		return orderService.getOrder(id, authentication);
 	}
+
+	@PostMapping("/{id}/status")
+	public OrderResponse updateStatus(
+			@PathVariable long id,
+			@Valid @RequestBody UpdateOrderStatusRequest request,
+			Authentication authentication) {
+		return orderService.updateStatus(id, request.status(), authentication);
+	}
 }
