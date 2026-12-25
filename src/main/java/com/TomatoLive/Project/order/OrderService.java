@@ -168,11 +168,40 @@ public class OrderService {
 		}
 
 		if (targetStatus == OrderStatus.READY) {
-			// TODO(Phase 3): enqueue dispatch job when status becomes READY
+			jdbc.sql("""
+					INSERT INTO dispatch_jobs (order_id, status, run_at)
+					VALUES (:orderId, 'PENDING', now())
+					ON CONFLICT (order_id) DO NOTHING
+					""")
+					.param("orderId", orderId)
+					.update();
 		} else if (targetStatus == OrderStatus.DELIVERED) {
-			// TODO(Phase 3): release rider capacity / expire pending offers here
+			if (row.riderId() != null) {
+				releaseRiderCapacity(row.riderId());
+			}
 		} else if (targetStatus == OrderStatus.CANCELLED) {
-			// TODO(Phase 3): release rider capacity / expire pending offers here
+			List<Long> expiredRiderIds = jdbc.sql("""
+					UPDATE offers
+					SET status = 'EXPIRED'
+					WHERE order_id = :orderId AND status = 'PENDING'
+					RETURNING rider_id
+					""")
+					.param("orderId", orderId)
+					.query(Long.class)
+					.list();
+			for (Long expiredRiderId : expiredRiderIds) {
+				releaseRiderCapacity(expiredRiderId);
+			}
+			if (row.riderId() != null) {
+				jdbc.sql("""
+						UPDATE offers
+						SET status = 'CANCELLED'
+						WHERE order_id = :orderId AND status = 'ACCEPTED'
+						""")
+						.param("orderId", orderId)
+						.update();
+				releaseRiderCapacity(row.riderId());
+			}
 		}
 
 		return toResponse(updated.getFirst());
@@ -218,6 +247,12 @@ public class OrderService {
 
 	private String toJson(List<OrderItem> items) {
 		return objectMapper.writeValueAsString(items);
+	}
+
+	private void releaseRiderCapacity(long riderId) {
+		jdbc.sql("UPDATE riders SET load = GREATEST(0, load - 1) WHERE id = :id")
+				.param("id", riderId)
+				.update();
 	}
 
 	private OrderResponse toResponse(OrderRow row) {
