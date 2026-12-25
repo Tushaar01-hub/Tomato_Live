@@ -29,7 +29,10 @@ import org.springframework.http.MediaType;
 import static org.mockito.ArgumentMatchers.any;
 import com.TomatoLive.Project.eval.EvalActorsRequest;
 
-@WebMvcTest
+@WebMvcTest(controllers = {
+		com.TomatoLive.Project.order.OrderController.class,
+		com.TomatoLive.Project.eval.EvalController.class
+})
 @AutoConfigureMockMvc
 @Import(SecurityConfig.class)
 @TestPropertySource(properties = "app.jwt-secret=local-dev-secret-change-me-32-chars-min")
@@ -38,6 +41,8 @@ class SecurityConfigTest {
 	private static final String SECRET = "local-dev-secret-change-me-32-chars-min";
 	@MockitoBean
 	private EvalService evalService;
+	@MockitoBean
+	private com.TomatoLive.Project.order.OrderService orderService;
 	@Autowired
 	private MockMvc mockMvc;
 
@@ -59,8 +64,27 @@ class SecurityConfigTest {
 
 	@Test
 	void customerCanPlaceAnOrder() throws Exception {
-		mockMvc.perform(post("/api/orders").header("Authorization", "Bearer " + token(SECRET, "customer")))
-				.andExpect(status().isNotFound());
+		mockMvc.perform(post("/api/orders")
+						.header("Authorization", "Bearer " + token(SECRET, "customer"))
+						.header("Idempotency-Key", "security-test-order-1")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+                        {
+                            "restaurant_id": 1,
+                            "items": [
+                                {
+                                    "name": "Test Item",
+                                    "qty": 1,
+                                    "price": 100.00
+                                }
+                            ],
+                            "dropoff": {
+                                "lat": 28.6139,
+                                "lng": 77.2090
+                            }
+                        }
+                        """))
+				.andExpect(status().isCreated());
 	}
 
 	@Test
@@ -72,14 +96,28 @@ class SecurityConfigTest {
 
 	@Test
 	void restaurantCanUpdateStatus() throws Exception {
-		mockMvc.perform(post("/api/orders/9/status").header("Authorization", "Bearer " + token(SECRET, "restaurant")))
-				.andExpect(status().isNotFound());
+		mockMvc.perform(post("/api/orders/9/status")
+						.header("Authorization", "Bearer " + token(SECRET, "restaurant"))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+                        {
+                            "status": "ACCEPTED"
+                        }
+                        """))
+				.andExpect(status().isOk());
 	}
 
 	@Test
 	void customerCanCallUpdateStatus() throws Exception {
-		mockMvc.perform(post("/api/orders/9/status").header("Authorization", "Bearer " + token(SECRET, "CUSTOMER")))
-				.andExpect(status().isNotFound());
+		mockMvc.perform(post("/api/orders/9/status")
+						.header("Authorization", "Bearer " + token(SECRET, "CUSTOMER"))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+                        {
+                            "status": "ACCEPTED"
+                        }
+                        """))
+				.andExpect(status().isOk());
 	}
 
 	@Test

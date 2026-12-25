@@ -1,4 +1,4 @@
-package com.TomatoLive.probe;
+package com.TomatoLive.Project.probe;
 
 import com.TomatoLive.Project.common.error.ApiException;
 import jakarta.validation.Valid;
@@ -12,11 +12,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.validation.annotation.Validated;
 
 import java.util.Map;
 
-@Validated
+
 @RestController
 public class ValidationProbeController {
 
