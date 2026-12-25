@@ -1,7 +1,9 @@
 package com.TomatoLive.Project.dispatch;
 
 import com.TomatoLive.Project.common.error.ApiException;
+import com.TomatoLive.Project.order.OrderChangedEvent;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -13,9 +15,11 @@ import java.util.List;
 public class OfferService {
 
 	private final JdbcClient jdbc;
+	private final ApplicationEventPublisher eventPublisher;
 
-	public OfferService(JdbcClient jdbc) {
+	public OfferService(JdbcClient jdbc, ApplicationEventPublisher eventPublisher) {
 		this.jdbc = jdbc;
+		this.eventPublisher = eventPublisher;
 	}
 
 	public OffersResponse listOffers(long riderId) {
@@ -66,16 +70,18 @@ public class OfferService {
 		}
 
 		long orderId = orderIds.getFirst();
-		int updatedOrder = jdbc.sql("""
+		List<AssignedOrderRow> updatedOrders = jdbc.sql("""
 				UPDATE orders
 				SET rider_id = :riderId
 				WHERE id = :orderId AND rider_id IS NULL AND status = 'READY'
+				RETURNING status, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
 				""")
 				.param("riderId", riderId)
 				.param("orderId", orderId)
-				.update();
+				.query(AssignedOrderRow.class)
+				.list();
 
-		if (updatedOrder == 0) {
+		if (updatedOrders.isEmpty()) {
 			jdbc.sql("UPDATE offers SET status = 'CANCELLED' WHERE id = :offerId")
 					.param("offerId", offerId)
 					.update();
@@ -85,7 +91,25 @@ public class OfferService {
 			throw new ApiException(HttpStatus.CONFLICT, "OFFER_EXPIRED_OR_TAKEN", "Order is no longer available");
 		}
 
+		AssignedOrderRow assigned = updatedOrders.getFirst();
+		eventPublisher.publishEvent(new OrderChangedEvent(
+				orderId,
+				assigned.status(),
+				riderId,
+				assigned.pickupLat(),
+				assigned.pickupLng(),
+				assigned.dropoffLat(),
+				assigned.dropoffLng()));
+
 		return new AcceptOfferResponse(offerId, orderId, "ACCEPTED");
+	}
+
+	private record AssignedOrderRow(
+			String status,
+			double pickupLat,
+			double pickupLng,
+			double dropoffLat,
+			double dropoffLng) {
 	}
 
 	public record OffersResponse(List<OfferItem> offers) {

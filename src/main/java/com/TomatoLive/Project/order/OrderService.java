@@ -3,6 +3,10 @@ package com.TomatoLive.Project.order;
 import com.TomatoLive.Project.common.error.ApiException;
 import com.TomatoLive.Project.order.CreateOrderRequest.Location;
 import com.TomatoLive.Project.order.CreateOrderRequest.OrderItem;
+import com.TomatoLive.Project.rider.RiderLocationService;
+import com.TomatoLive.Project.rider.RiderLocationService.GeoPoint;
+import com.TomatoLive.Project.tracking.TrackingService;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.Authentication;
@@ -17,6 +21,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 
 @Service
 public class OrderService {
@@ -26,10 +31,21 @@ public class OrderService {
 
 	private final JdbcClient jdbc;
 	private final ObjectMapper objectMapper;
+	private final ApplicationEventPublisher eventPublisher;
+	private final RiderLocationService locationService;
+	private final TrackingService trackingService;
 
-	public OrderService(JdbcClient jdbc, ObjectMapper objectMapper) {
+	public OrderService(
+			JdbcClient jdbc,
+			ObjectMapper objectMapper,
+			ApplicationEventPublisher eventPublisher,
+			RiderLocationService locationService,
+			TrackingService trackingService) {
 		this.jdbc = jdbc;
 		this.objectMapper = objectMapper;
+		this.eventPublisher = eventPublisher;
+		this.locationService = locationService;
+		this.trackingService = trackingService;
 	}
 
 	@Transactional
@@ -204,7 +220,17 @@ public class OrderService {
 			}
 		}
 
-		return toResponse(updated.getFirst());
+		OrderRow saved = updated.getFirst();
+		eventPublisher.publishEvent(new OrderChangedEvent(
+				saved.id(),
+				saved.status(),
+				saved.riderId(),
+				saved.pickupLat(),
+				saved.pickupLng(),
+				saved.dropoffLat(),
+				saved.dropoffLng()));
+
+		return toResponse(saved);
 	}
 
 	private boolean canAccess(OrderRow row, Authentication authentication) {
@@ -257,6 +283,23 @@ public class OrderService {
 
 	private OrderResponse toResponse(OrderRow row) {
 		List<OrderItem> items = objectMapper.readValue(row.itemsJson(), ITEMS_TYPE);
+		Location riderLocation = null;
+		Long etaSeconds = null;
+		if (row.riderId() != null) {
+			Optional<GeoPoint> pointOpt = locationService.getLocation(row.riderId());
+			if (pointOpt.isPresent()) {
+				GeoPoint point = pointOpt.get();
+				riderLocation = new Location(point.lat(), point.lng());
+				etaSeconds = trackingService.etaForOrder(
+						row.status(),
+						point.lat(),
+						point.lng(),
+						row.pickupLat(),
+						row.pickupLng(),
+						row.dropoffLat(),
+						row.dropoffLng());
+			}
+		}
 		return new OrderResponse(
 				row.id(),
 				row.status(),
@@ -266,7 +309,9 @@ public class OrderService {
 				row.riderId(),
 				new Location(row.pickupLat(), row.pickupLng()),
 				new Location(row.dropoffLat(), row.dropoffLng()),
-				items);
+				items,
+				riderLocation,
+				etaSeconds);
 	}
 
 	private record RestaurantLocation(Double lat, Double lng) {

@@ -2,6 +2,7 @@ package com.TomatoLive.Project.auth;
 
 import com.TomatoLive.Project.common.error.ApiError;
 import tools.jackson.databind.ObjectMapper;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +19,8 @@ import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
+import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
 
 import javax.crypto.SecretKey;
@@ -52,6 +55,7 @@ public class SecurityConfig {
 				.csrf(AbstractHttpConfigurer::disable)
 				.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 				.authorizeHttpRequests(auth -> auth
+						.dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
 						.requestMatchers(PUBLIC).permitAll()
 						.requestMatchers(HttpMethod.POST, "/api/payments/webhook").permitAll()
 						.requestMatchers(HttpMethod.POST, "/api/orders").hasRole("CUSTOMER")
@@ -69,6 +73,7 @@ public class SecurityConfig {
 				.oauth2ResourceServer(oauth2 -> oauth2
 						.authenticationEntryPoint(this::unauthorized)
 						.accessDeniedHandler(this::forbidden)
+						.bearerTokenResolver(bearerTokenResolver())
 						.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())));
 		return http.build();
 	}
@@ -81,6 +86,25 @@ public class SecurityConfig {
 		}
 		SecretKey key = new SecretKeySpec(secretBytes, "HmacSHA256");
 		return NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
+	}
+
+	@Bean
+	BearerTokenResolver bearerTokenResolver() {
+		DefaultBearerTokenResolver headerResolver = new DefaultBearerTokenResolver();
+		return request -> {
+			String token = headerResolver.resolve(request);
+			if (token != null) {
+				return token;
+			}
+			if ("GET".equalsIgnoreCase(request.getMethod())
+					&& request.getRequestURI().matches("/api/orders/\\d+/track")) {
+				String queryToken = request.getParameter("access_token");
+				if (queryToken != null && !queryToken.isBlank()) {
+					return queryToken;
+				}
+			}
+			return null;
+		};
 	}
 
 	@Bean

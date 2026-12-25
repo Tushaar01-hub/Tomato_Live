@@ -16,5 +16,7 @@ public record OrderResponse(
 		@JsonProperty("rider_id") Long riderId,
 		Location pickup,
 		Location dropoff,
-		List<OrderItem> items) {
+		List<OrderItem> items,
+		@JsonProperty("rider_location") Location riderLocation,
+		@JsonProperty("eta_seconds") Long etaSeconds) {
 }
