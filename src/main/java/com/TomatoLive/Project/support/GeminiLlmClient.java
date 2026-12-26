@@ -85,7 +85,18 @@ public class GeminiLlmClient implements LlmClient {
 			} else if ("model".equals(turn.role())) {
 				List<Map<String, Object>> parts = new ArrayList<>();
 				for (ToolCall call : turn.toolCalls()) {
-					parts.add(Map.of("functionCall", Map.of("name", call.name(), "args", call.arguments())));
+					Map<String, Object> functionCall = new LinkedHashMap<>();
+					functionCall.put("name", call.name());
+					functionCall.put("args", call.arguments());
+
+					Map<String, Object> part = new LinkedHashMap<>();
+					part.put("functionCall", functionCall);
+
+					if (call.thoughtSignature() != null && !call.thoughtSignature().isBlank()) {
+						part.put("thoughtSignature", call.thoughtSignature());
+					}
+
+					parts.add(part);
 				}
 				contents.add(Map.of("role", "model", "parts", parts));
 			} else if ("tool".equals(turn.role()) && turn.toolResult() != null) {
@@ -124,7 +135,11 @@ public class GeminiLlmClient implements LlmClient {
 				Map<String, Object> args = call.has("args")
 						? objectMapper.convertValue(call.get("args"), MAP_TYPE)
 						: Map.of();
-				toolCalls.add(new ToolCall(name, args));
+				String thoughtSignature = part.has("thoughtSignature")
+						? part.get("thoughtSignature").asString()
+						: null;
+
+				toolCalls.add(new ToolCall(name, args, thoughtSignature));
 			} else if (part.has("text")) {
 				text.append(part.get("text").asString());
 			}

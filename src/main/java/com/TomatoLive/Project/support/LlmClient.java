@@ -12,7 +12,10 @@ public interface LlmClient {
 	record ToolSpec(String name, String description, Map<String, Object> parametersSchema) {
 	}
 
-	record ToolCall(String name, Map<String, Object> arguments) {
+	record ToolCall(
+			String name,
+			Map<String, Object> arguments,
+			String thoughtSignature) {
 	}
 
 	record ToolResult(String name, Map<String, Object> result) {

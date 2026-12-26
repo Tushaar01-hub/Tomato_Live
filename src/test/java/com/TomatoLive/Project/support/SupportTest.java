@@ -229,7 +229,7 @@ class SupportTest {
 			}
 			boolean hasToolResult = conversation.stream().anyMatch(turn -> "tool".equals(turn.role()));
 			if (!hasToolResult) {
-				return new LlmReply("", List.of(new ToolCall("get_order_status", Map.of("order_id", 1))));
+				return new LlmReply("", List.of(new ToolCall("get_order_status", Map.of("order_id", 1),null)));
 			}
 			return new LlmReply("Your order is currently being prepared.", List.of());
 		}
