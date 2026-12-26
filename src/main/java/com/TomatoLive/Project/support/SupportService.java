@@ -119,8 +119,8 @@ public class SupportService {
 			}
 			return null;
 		} catch (RestClientResponseException ex) {
-			log.warn("LLM call failed: exception={}, status={}",
-					ex.getClass().getSimpleName(), ex.getStatusCode().value());
+			log.warn("LLM call failed: status={}, response={}",
+					ex.getStatusCode().value(), ex.getResponseBodyAsString());
 			return null;
 		} catch (Exception ex) {
 			log.warn("LLM call failed: exception={}", ex.getClass().getSimpleName());
