@@ -15,13 +15,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 @Component
 public class GeminiLlmClient implements LlmClient {
 
 	private static final Duration TIMEOUT = Duration.ofSeconds(10);
 	private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
 	};
+	private static final Logger log =
+			LoggerFactory.getLogger(GeminiLlmClient.class);
 
 	private final RestClient restClient;
 	private final ObjectMapper objectMapper;
@@ -138,7 +141,11 @@ public class GeminiLlmClient implements LlmClient {
 				String thoughtSignature = part.has("thoughtSignature")
 						? part.get("thoughtSignature").asString()
 						: null;
-
+				log.warn(
+						"Gemini function call: name={}, signaturePresent={}",
+						name,
+						thoughtSignature != null && !thoughtSignature.isBlank()
+				);
 				toolCalls.add(new ToolCall(name, args, thoughtSignature));
 			} else if (part.has("text")) {
 				text.append(part.get("text").asString());
