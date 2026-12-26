@@ -99,7 +99,9 @@ public class OrderService {
 				.list();
 
 		if (!inserted.isEmpty()) {
-			return toResponse(inserted.getFirst());
+			OrderRow created = inserted.getFirst();
+			recordStatusHistory(created.id(), created.status());
+			return toResponse(created);
 		}
 
 		OrderRow existing = jdbc.sql("""
@@ -221,6 +223,7 @@ public class OrderService {
 		}
 
 		OrderRow saved = updated.getFirst();
+		recordStatusHistory(saved.id(), saved.status());
 		eventPublisher.publishEvent(new OrderChangedEvent(
 				saved.id(),
 				saved.status(),
@@ -273,6 +276,13 @@ public class OrderService {
 
 	private String toJson(List<OrderItem> items) {
 		return objectMapper.writeValueAsString(items);
+	}
+
+	private void recordStatusHistory(long orderId, String status) {
+		jdbc.sql("INSERT INTO order_status_history (order_id, status) VALUES (:orderId, :status)")
+				.param("orderId", orderId)
+				.param("status", status)
+				.update();
 	}
 
 	private void releaseRiderCapacity(long riderId) {

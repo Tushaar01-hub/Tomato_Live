@@ -65,6 +65,8 @@ public class SecurityConfig {
 						.requestMatchers(HttpMethod.POST, "/api/riders/*/location").hasAnyRole("RIDER", "ADMIN")
 						.requestMatchers(HttpMethod.GET, "/api/riders/*/offers").hasAnyRole("RIDER", "ADMIN")
 						.requestMatchers(HttpMethod.POST, "/api/riders/*/offers/*/accept").hasAnyRole("RIDER", "ADMIN")
+						.requestMatchers(HttpMethod.POST, "/api/support/ask").hasAnyRole("CUSTOMER", "ADMIN")
+						.requestMatchers(HttpMethod.GET, "/api/admin/delays").hasRole("ADMIN")
 						.requestMatchers(HttpMethod.POST, "/api/eval/actors").permitAll()
 						.anyRequest().hasAnyRole("CUSTOMER", "RESTAURANT", "RIDER", "ADMIN"))
 				.exceptionHandling(errors -> errors
