@@ -2,7 +2,7 @@
 
 Backend service for food-order dispatch and live delivery tracking, built with Java 21, Spring Boot, PostgreSQL (`JdbcClient` + Flyway), Redis (GEO), Spring Security (JWT resource server), and Server-Sent Events (SSE).
 
-Live URL: `<LIVE_URL>`
+Live URL: `https://tomato-live-lj5u.onrender.com/docs`
 
 ---
 

@@ -31,8 +31,9 @@ async function api(method, path, token, body, headers = {}) {
   return { status: res.status, json, text };
 }
 
-const stats = { created: 0, orderFail: 0, paid: 0, accepted: 0, acceptRejected: 0, delivered: 0, pings: 0, errors: 0 };
+const stats = { created: 0, orderFail: 0, paid: 0, accepted: 0, acceptRejected: 0, delivered: 0, pings: 0, errors: 0, staleOffers: 0 };
 const assigned = {}; // orderId -> Set of riderIds whose accept succeeded
+const runOrderIds = new Set();
 let done = false;
 let actors;
 
@@ -54,6 +55,10 @@ async function riderLoop(r) {
       for (const off of o.json?.offers || []) {
         if (seen.has(off.offer_id)) continue;
         seen.add(off.offer_id);
+        if (!runOrderIds.has(off.order_id)) {
+          stats.staleOffers++;
+          continue;
+        }
         handleOffer(r, off).catch(() => stats.errors++);
       }
     } catch { stats.errors++; }
@@ -85,6 +90,7 @@ async function orderFlow(i) {
   if (r.status >= 300) { stats.orderFail++; return; }
   stats.created++;
   const id = r.json.id;
+  runOrderIds.add(id);
   const evt = JSON.stringify({
     id: 'evt_' + crypto.randomUUID(),
     type: 'payment.succeeded',
@@ -126,10 +132,12 @@ async function main() {
   done = true;
 
   const doubles = Object.entries(assigned).filter(([, s]) => s.size > 1);
+  const unassigned = Math.max(0, runOrderIds.size - Object.keys(assigned).length);
   console.log('\n=== REPORT ===');
   console.log(stats);
+  console.log('Stale offers skipped:', stats.staleOffers);
   console.log('Orders with MORE THAN ONE rider accepted:', doubles.length);
-  console.log('Orders never assigned:', stats.created - Object.keys(assigned).length);
+  console.log('Orders never assigned:', unassigned);
   process.exit(doubles.length ? 2 : 0);
 }
 
