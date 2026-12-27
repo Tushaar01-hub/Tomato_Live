@@ -1,5 +1,6 @@
 package com.TomatoLive.Project.common.error;
 
+import com.TomatoLive.Project.common.ratelimit.RateLimitExceededException;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpHeaders;
@@ -30,6 +31,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 	public ResponseEntity<ApiError> handleApiException(ApiException ex) {
 		return ResponseEntity.status(ex.getStatus())
 				.body(new ApiError(ex.getCode(), ex.getMessage(), ex.getDetails()));
+	}
+
+	@ExceptionHandler(RateLimitExceededException.class)
+	public ResponseEntity<ApiError> handleRateLimit(RateLimitExceededException ex) {
+		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+				.header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+				.body(new ApiError(
+						"RATE_LIMIT_EXCEEDED",
+						ex.getMessage(),
+						Map.of("retry_after_seconds", ex.getRetryAfterSeconds())));
 	}
 
 	@ExceptionHandler(ConstraintViolationException.class)

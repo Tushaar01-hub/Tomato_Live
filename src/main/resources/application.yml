@@ -26,3 +26,7 @@ app:
     api-key: ${LLM_API_KEY:}
     model: ${LLM_MODEL:}
     enabled: true
+  rate-limit:
+    support-ask-per-minute: ${RATE_LIMIT_SUPPORT_ASK:10}
+    rider-offers-per-minute: ${RATE_LIMIT_RIDER_OFFERS:30}
+    rider-location-per-minute: ${RATE_LIMIT_RIDER_LOCATION:60}

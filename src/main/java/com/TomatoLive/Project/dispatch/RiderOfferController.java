@@ -1,6 +1,7 @@
 package com.TomatoLive.Project.dispatch;
 
 import com.TomatoLive.Project.common.error.ApiException;
+import com.TomatoLive.Project.common.ratelimit.RateLimiter;
 import com.TomatoLive.Project.dispatch.OfferService.AcceptOfferResponse;
 import com.TomatoLive.Project.dispatch.OfferService.OffersResponse;
 import org.springframework.http.HttpStatus;
@@ -16,14 +17,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class RiderOfferController {
 
 	private final OfferService offerService;
+	private final RateLimiter rateLimiter;
 
-	public RiderOfferController(OfferService offerService) {
+	public RiderOfferController(OfferService offerService, RateLimiter rateLimiter) {
 		this.offerService = offerService;
+		this.rateLimiter = rateLimiter;
 	}
 
 	@GetMapping("/{id}/offers")
 	public OffersResponse listOffers(@PathVariable long id, Authentication authentication) {
 		requireRiderOrAdmin(id, authentication);
+		rateLimiter.checkRiderOffers(authentication);
 		return offerService.listOffers(id);
 	}
 

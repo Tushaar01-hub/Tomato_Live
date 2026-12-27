@@ -1,6 +1,7 @@
 package com.TomatoLive.Project.rider;
 
 import com.TomatoLive.Project.common.error.ApiException;
+import com.TomatoLive.Project.common.ratelimit.RateLimiter;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -16,9 +17,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class RiderLocationController {
 
 	private final RiderLocationService locationService;
+	private final RateLimiter rateLimiter;
 
-	public RiderLocationController(RiderLocationService locationService) {
+	public RiderLocationController(RiderLocationService locationService, RateLimiter rateLimiter) {
 		this.locationService = locationService;
+		this.rateLimiter = rateLimiter;
 	}
 
 	@PostMapping("/{id}/location")
@@ -30,6 +33,7 @@ public class RiderLocationController {
 		if (!isAdmin(authentication) && parseUserId(authentication) != id) {
 			throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You do not have permission");
 		}
+		rateLimiter.checkRiderLocation(authentication);
 		locationService.recordLocation(id, request.lat(), request.lng());
 	}
 

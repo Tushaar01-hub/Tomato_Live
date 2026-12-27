@@ -1,6 +1,7 @@
 package com.TomatoLive.Project.support;
 
 import com.TomatoLive.Project.common.error.ApiException;
+import com.TomatoLive.Project.common.ratelimit.RateLimiter;
 import com.TomatoLive.Project.support.LlmClient.LlmReply;
 import com.TomatoLive.Project.support.LlmClient.LlmTurn;
 import com.TomatoLive.Project.support.LlmClient.ToolCall;
@@ -39,11 +40,17 @@ public class SupportService {
 	private final JdbcClient jdbc;
 	private final SupportTools supportTools;
 	private final LlmClient llmClient;
+	private final RateLimiter rateLimiter;
 
-	public SupportService(JdbcClient jdbc, SupportTools supportTools, LlmClient llmClient) {
+	public SupportService(
+			JdbcClient jdbc,
+			SupportTools supportTools,
+			LlmClient llmClient,
+			RateLimiter rateLimiter) {
 		this.jdbc = jdbc;
 		this.supportTools = supportTools;
 		this.llmClient = llmClient;
+		this.rateLimiter = rateLimiter;
 	}
 
 	public SupportAskResponse ask(SupportAskRequest request, Authentication authentication) {
@@ -78,6 +85,8 @@ public class SupportService {
 				throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You do not have permission");
 			}
 		}
+
+		rateLimiter.checkSupportAsk(authentication);
 
 		Map<String, Object> statusFacts = supportTools.getOrderStatus(orderId);
 		Map<String, Object> delayFacts = supportTools.getDelayFacts(orderId);
