@@ -32,9 +32,16 @@ async function api(method, path, token, body, headers = {}) {
 }
 
 const stats = { created: 0, orderFail: 0, paid: 0, accepted: 0, acceptRejected: 0, delivered: 0, pings: 0, errors: 0, staleOffers: 0 };
+const transitionFailures = {}; // "<STATUS>:<HTTP_STATUS>" -> count
 const assigned = {}; // orderId -> Set of riderIds whose accept succeeded
 const runOrderIds = new Set();
+const inFlightOffers = new Set();
 let done = false;
+
+function recordTransitionFailure(targetStatus, httpStatus) {
+  const key = `${targetStatus}:${httpStatus}`;
+  transitionFailures[key] = (transitionFailures[key] || 0) + 1;
+}
 let actors;
 
 async function riderLoop(r) {
@@ -53,13 +60,17 @@ async function riderLoop(r) {
       }
       const o = await api('GET', `/api/riders/${r.id}/offers`, r.token);
       for (const off of o.json?.offers || []) {
+        if (done) break;
         if (seen.has(off.offer_id)) continue;
         seen.add(off.offer_id);
         if (!runOrderIds.has(off.order_id)) {
           stats.staleOffers++;
           continue;
         }
-        handleOffer(r, off).catch(() => stats.errors++);
+        const p = handleOffer(r, off)
+          .catch(() => stats.errors++)
+          .finally(() => inFlightOffers.delete(p));
+        inFlightOffers.add(p);
       }
     } catch { stats.errors++; }
     await sleep(1500);
@@ -72,10 +83,12 @@ async function handleOffer(r, off) {
   stats.accepted++;
   (assigned[off.order_id] ||= new Set()).add(r.id);
   await sleep(rnd(2000, 5000));
-  await api('POST', `/api/orders/${off.order_id}/status`, r.token, { status: 'PICKED_UP' });
+  const p = await api('POST', `/api/orders/${off.order_id}/status`, r.token, { status: 'PICKED_UP' });
+  if (p.status >= 300) { recordTransitionFailure('PICKED_UP', p.status); return; }
   await sleep(rnd(2000, 5000));
   const d = await api('POST', `/api/orders/${off.order_id}/status`, r.token, { status: 'DELIVERED' });
-  if (d.status < 300) stats.delivered++;
+  if (d.status >= 300) { recordTransitionFailure('DELIVERED', d.status); return; }
+  stats.delivered++;
 }
 
 async function orderFlow(i) {
@@ -101,9 +114,11 @@ async function orderFlow(i) {
   const w = await api('POST', '/api/payments/webhook', null, evt, { 'X-Signature': `t=${t},v1=${sig}` });
   if (w.status >= 300) { stats.orderFail++; return; }
   stats.paid++;
-  await api('POST', `/api/orders/${id}/status`, rest.token, { status: 'ACCEPTED' });
+  const acc = await api('POST', `/api/orders/${id}/status`, rest.token, { status: 'ACCEPTED' });
+  if (acc.status >= 300) { recordTransitionFailure('ACCEPTED', acc.status); return; }
   await sleep(rnd(1000, 3000));
-  await api('POST', `/api/orders/${id}/status`, rest.token, { status: 'READY' });
+  const rdy = await api('POST', `/api/orders/${id}/status`, rest.token, { status: 'READY' });
+  if (rdy.status >= 300) recordTransitionFailure('READY', rdy.status);
 }
 
 async function main() {
@@ -113,7 +128,7 @@ async function main() {
   });
   if (a.status >= 300) { console.error('eval/actors failed', a.status, a.text); process.exit(1); }
   actors = a.json;
-  actors.riders.forEach((r) => riderLoop(r));
+  const riderLoops = actors.riders.map((r) => riderLoop(r));
   await sleep(2000);
 
   const flows = [];
@@ -130,11 +145,14 @@ async function main() {
     console.log(`delivered ${stats.delivered}/${stats.created}`);
   }
   done = true;
+  await Promise.allSettled(riderLoops);
+  await Promise.allSettled([...inFlightOffers]);
 
   const doubles = Object.entries(assigned).filter(([, s]) => s.size > 1);
   const unassigned = Math.max(0, runOrderIds.size - Object.keys(assigned).length);
   console.log('\n=== REPORT ===');
   console.log(stats);
+  console.log('Failed transitions:', transitionFailures);
   console.log('Stale offers skipped:', stats.staleOffers);
   console.log('Orders with MORE THAN ONE rider accepted:', doubles.length);
   console.log('Orders never assigned:', unassigned);

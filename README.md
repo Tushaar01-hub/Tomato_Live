@@ -74,6 +74,97 @@ The application is a single deployable organized into nine packages under `com.T
 | `GET` | `/api/admin/delays` | `ADMIN` | Counts and order IDs grouped by `DelayReason` |
 | `GET` | `/docs`, `/v3/api-docs`, `/actuator/health` | Public | OpenAPI UI, schema, and health check |
 
+### Test logins
+
+The evaluation endpoint `POST /api/eval/actors` creates test riders, restaurants, and customers and returns 24-hour HS256 JWTs (`sub` = user ID, `roles` = `[role]`). It is disabled by default and requires `EVAL_ENABLED=true`.
+
+There is no endpoint to mint an `ADMIN` token. Admin-only endpoints require an HS256 JWT signed with `JWT_SECRET` containing `roles: ["ADMIN"]`. Never expose the evaluation endpoint on a public deployment.
+
+The following commands are for local development. The webhook secret shown is a dummy example; use your own configured secret and never commit production secrets.
+
+Create test actors:
+```bash
+curl -s -X POST http://localhost:8080/api/eval/actors \
+  -H "Content-Type: application/json" \
+  -d '{"riders":2,"restaurants":1,"customers":1,"near":{"lat":12.9716,"lng":77.5946},"rider_capacity":2}'
+```
+
+End-to-end walkthrough:
+```bash
+# 1. Create order (CUSTOMER)
+curl -s -X POST http://localhost:8080/api/orders \
+  -H "Authorization: Bearer <CUSTOMER_TOKEN>" \
+  -H "Idempotency-Key: demo-order-1" \
+  -H "Content-Type: application/json" \
+  -d '{"restaurant_id":<RESTAURANT_ID>,"items":[{"name":"Dosa","qty":1,"price":150.00}],"dropoff":{"lat":12.975,"lng":77.599}}'
+
+# 2. Signed payment webhook (compute v1 = HMAC-SHA256("whsec_aiopen_r2_test", "<T>.<RAW_BODY>"))
+T=$(date +%s)
+BODY='{"id":"evt_demo_1","type":"payment.succeeded","data":{"order_id":<ORDER_ID>,"amount":150.00}}'
+SIG=$(printf "%s.%s" "$T" "$BODY" | openssl dgst -sha256 -hmac "whsec_aiopen_r2_test" -hex | awk '{print $NF}')
+curl -s -X POST http://localhost:8080/api/payments/webhook \
+  -H "Content-Type: application/json" \
+  -H "X-Signature: t=$T,v1=$SIG" \
+  -d "$BODY"
+
+# 3. Restaurant accepts order
+curl -s -X POST http://localhost:8080/api/orders/<ORDER_ID>/status \
+  -H "Authorization: Bearer <RESTAURANT_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"ACCEPTED"}'
+
+# 4. Rider sends location ping
+curl -s -X POST http://localhost:8080/api/riders/<RIDER_ID>/location \
+  -H "Authorization: Bearer <RIDER_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"lat":12.9720,"lng":77.5950}'
+
+# 5. Restaurant marks READY (enqueues dispatch job)
+curl -s -X POST http://localhost:8080/api/orders/<ORDER_ID>/status \
+  -H "Authorization: Bearer <RESTAURANT_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"READY"}'
+
+# 6. Rider polls offers
+curl -s http://localhost:8080/api/riders/<RIDER_ID>/offers \
+  -H "Authorization: Bearer <RIDER_TOKEN>"
+
+# 7. Rider accepts offer
+curl -s -X POST http://localhost:8080/api/riders/<RIDER_ID>/offers/<OFFER_ID>/accept \
+  -H "Authorization: Bearer <RIDER_TOKEN>"
+
+# 8. Rider picks up and delivers
+curl -s -X POST http://localhost:8080/api/orders/<ORDER_ID>/status \
+  -H "Authorization: Bearer <RIDER_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"PICKED_UP"}'
+
+curl -s -X POST http://localhost:8080/api/orders/<ORDER_ID>/status \
+  -H "Authorization: Bearer <RIDER_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"DELIVERED"}'
+
+# 9. Customer live SSE tracking stream
+curl -N "http://localhost:8080/api/orders/<ORDER_ID>/track?access_token=<CUSTOMER_TOKEN>"
+```
+
+### Feature status
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| M1 (Auth, roles, errors, OpenAPI) | Done | Stateless JWT resource server, unified `ApiError` handler, and `/docs` Swagger UI are implemented. |
+| M2 (Order creation & idempotency) | Done | `POST /api/orders` computes `BigDecimal` totals, uses `ON CONFLICT (customer_id, idempotency_key) DO NOTHING`, and enforces `409 IDEMPOTENCY_KEY_REUSED`. |
+| M3 (State machine & webhook) | Done | `OrderStateMachine` enforces transitions/roles with conditional `UPDATE`, and `PaymentService` verifies HMAC + 300s timestamp + `payment_events` dedupe. |
+| M4 (Rider locations in Redis GEO) | Done | `POST /api/riders/{id}/location` updates `riders:geo` and `riders:lastseen`, with a 10s offline sweeper. |
+| M5 (Dispatch worker & offers) | Done | `DispatchWorker` claims `dispatch_jobs` with `FOR UPDATE SKIP LOCKED`, reserves `riders.load`, expires 30s offers, and handles atomic acceptance. |
+| M6 (Live SSE tracking & ETA) | Done | `GET /api/orders/{id}/track` streams `status` and `location` events with haversine ETA, `?access_token=`, 15s heartbeats, and `AFTER_COMMIT` pushes. |
+| M7 (AI support & delay classifier) | Done | `POST /api/support/ask` and `GET /api/admin/delays` combine deterministic `DelayClassifier`, `SupportTools`, `GeminiLlmClient`, and template fallback. |
+| G1 (Race & integration tests) | Done | Testcontainers tests verify concurrent idempotency, 20-thread offer acceptance, concurrent job locking, state machine, webhook, tracking, and support. |
+| G2 (Load simulator) | Implemented | Configurable rider/order simulation with run isolation, stale-offer reporting, transition-failure tracking, and shutdown synchronization. |
+| Batching | Not done | Riders have `capacity`/`load` for concurrent orders, but multi-order route batching is not implemented. |
+| Surge-aware | Not done | No surge pricing or demand-weighted dispatch is implemented. |
+| Rate limiting | Not done | No HTTP or Redis rate limiting is implemented. |
+
 ---
 
 ## 5. Environment Variables
@@ -131,3 +222,11 @@ Optional simulator env vars: `ORDERS`, `RIDERS`, `SPREAD`, `WAIT`, `WEBHOOK_SECR
 - **Free-tier cold start**: On Render's free tier, the first request after idle spin-down incurs JVM + Flyway startup latency.
 - **Single-instance design**: `@Scheduled` workers (`DispatchWorker`, `RiderLocationService.sweepOfflineRiders`, `TrackingRegistry` push/heartbeat loops) and the SSE registry assume a single app instance or low instance count.
 - **In-memory SSE registry**: Open `SseEmitter` connections live in process memory (`ConcurrentHashMap`); restarting the server drops active streams (clients reconnect and receive the current state immediately).
+
+---
+
+## AI usage log
+
+AI tools, including ChatGPT and Antigravity, were used as development assistants during this project.
+
+They assisted with debugging, reviewing implementation approaches, refining the load simulator, and improving technical documentation. All generated suggestions were reviewed and integrated as part of the development process. The project implementation, testing, and final engineering decisions remain the responsibility of the author.
