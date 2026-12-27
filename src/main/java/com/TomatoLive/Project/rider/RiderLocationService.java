@@ -1,7 +1,6 @@
 package com.TomatoLive.Project.rider;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataAccessException;
 import org.springframework.data.geo.Distance;
 import org.springframework.data.geo.GeoResult;
 import org.springframework.data.geo.GeoResults;
@@ -9,8 +8,6 @@ import org.springframework.data.geo.Metrics;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
-import org.springframework.data.redis.core.RedisOperations;
-import org.springframework.data.redis.core.SessionCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -40,15 +37,8 @@ public class RiderLocationService {
 	public void recordLocation(long riderId, double lat, double lng) {
 		long nowMillis = System.currentTimeMillis();
 		String member = String.valueOf(riderId);
-		redis.executePipelined(new SessionCallback<>() {
-			@Override
-			@SuppressWarnings("unchecked")
-			public Object execute(RedisOperations operations) throws DataAccessException {
-				operations.opsForGeo().add(GEO_KEY, new Point(lng, lat), member);
-				operations.opsForZSet().add(LASTSEEN_KEY, member, nowMillis);
-				return null;
-			}
-		});
+		redis.opsForGeo().add(GEO_KEY, new Point(lng, lat), member);
+		redis.opsForZSet().add(LASTSEEN_KEY, member, nowMillis);
 	}
 
 	public List<NearbyRider> findNearestOnline(double lat, double lng, double radiusKm, int limit) {
@@ -65,22 +55,16 @@ public class RiderLocationService {
 		}
 
 		List<GeoResult<GeoLocation<String>>> candidates = results.getContent();
-		List<Object> lastSeenScores = redis.executePipelined(new SessionCallback<>() {
-			@Override
-			@SuppressWarnings("unchecked")
-			public Object execute(RedisOperations operations) throws DataAccessException {
-				for (GeoResult<GeoLocation<String>> candidate : candidates) {
-					operations.opsForZSet().score(LASTSEEN_KEY, candidate.getContent().getName());
-				}
-				return null;
-			}
-		});
+		Object[] memberNames = candidates.stream()
+				.map(candidate -> candidate.getContent().getName())
+				.toArray();
+		List<Double> lastSeenScores = redis.opsForZSet().score(LASTSEEN_KEY, memberNames);
 
 		long cutoffMillis = System.currentTimeMillis() - offlineMillis();
 		List<NearbyRider> online = new ArrayList<>(Math.min(limit, candidates.size()));
 		for (int i = 0; i < candidates.size() && online.size() < limit; i++) {
-			Object scoreObj = lastSeenScores.get(i);
-			if (!(scoreObj instanceof Double lastSeen) || lastSeen < cutoffMillis) {
+			Double lastSeen = lastSeenScores == null ? null : lastSeenScores.get(i);
+			if (lastSeen == null || lastSeen < cutoffMillis) {
 				continue;
 			}
 			GeoResult<GeoLocation<String>> candidate = candidates.get(i);
